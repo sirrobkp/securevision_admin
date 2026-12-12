@@ -1,0 +1,43 @@
+# SecureVision Admin - macOS app (modelled on the macos-app workflow of your Kibo Trade config).
+#
+# One-time setup in Codemagic: create an environment-variable group named `firebase_admin`
+# with these variables (mark them Secure):
+#   FIREBASE_API_KEY, FIREBASE_APP_ID, FIREBASE_MESSAGING_SENDER_ID, FIREBASE_PROJECT_ID
+#   (optional) FIREBASE_STORAGE_BUCKET
+# They come from the macOS app you register in the Firebase console (see README.md).
+workflows:
+  macos-admin-app:
+    name: SecureVision Admin - macOS app
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+      groups:
+        - firebase_admin
+    scripts:
+      - name: Prepare macOS project
+        script: bash tool/prepare_macos.sh
+      - name: Get packages
+        script: flutter pub get
+      - name: Generate Podfile (no build yet)
+        script: flutter build macos --config-only --release || true
+      - name: Patch pods (signing + deployment target)
+        script: bash tool/patch_macos_pods.sh
+      - name: Build macOS app
+        script: |
+          flutter build macos --release \
+            --dart-define=FIREBASE_API_KEY="$FIREBASE_API_KEY" \
+            --dart-define=FIREBASE_APP_ID="$FIREBASE_APP_ID" \
+            --dart-define=FIREBASE_MESSAGING_SENDER_ID="$FIREBASE_MESSAGING_SENDER_ID" \
+            --dart-define=FIREBASE_PROJECT_ID="$FIREBASE_PROJECT_ID" \
+            --dart-define=FIREBASE_STORAGE_BUCKET="${FIREBASE_STORAGE_BUCKET:-}"
+      - name: Zip the app
+        script: |
+          cd build/macos/Build/Products/Release
+          APP=$(ls -d *.app | head -1)
+          ditto -c -k --keepParent "$APP" "$CM_BUILD_DIR/build/SecureVisionAdmin-macos.zip"
+    artifacts:
+      - build/SecureVisionAdmin-macos.zip
+      - pubspec.lock

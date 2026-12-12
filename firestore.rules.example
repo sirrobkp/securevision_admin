@@ -1,0 +1,63 @@
+rules_version = '2';
+// EXAMPLE rules for the "nixx" database. MERGE these into your existing rules — do not
+// overwrite rules you already rely on (for example fireReviews, or anything else).
+//
+// WHY THIS MATTERS: manual activation is only real if users CANNOT activate themselves.
+// The apps talk to Firestore directly, so only these rules stand between a user and a
+// free plan. Until they are deployed, anyone using the app can write their own
+// `isSubscribed: true`.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // An admin is any signed-in account with a document at admins/{uid}.
+    // Create those documents in the Firebase console only (clients cannot write them).
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Fields that decide who has a plan. Only an admin may change these.
+    function subscriptionFields() {
+      return ['currentSubscriptionId', 'subscriptionTier', 'maxCameras',
+              'subscriptionExpiry', 'isSubscribed'];
+    }
+
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;   // lets the app check "am I an admin?"
+      allow write: if false;
+    }
+
+    match /users/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow create: if signedIn() && request.auth.uid == uid
+                    && !request.resource.data.keys().hasAny(subscriptionFields());
+      allow update: if isAdmin()
+                    || (signedIn() && request.auth.uid == uid
+                        && !request.resource.data.diff(resource.data).affectedKeys()
+                              .hasAny(subscriptionFields()));
+      allow delete: if false;
+    }
+
+    match /subscriptions/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow write: if isAdmin();
+    }
+
+    match /paymentRequests/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      // A user may only file a PENDING request for themselves; only an admin can approve/reject.
+      allow create: if signedIn()
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.status == 'pending';
+      allow update: if isAdmin();
+      // A user may withdraw their own pending request ("Choose a different plan").
+      allow delete: if signedIn()
+                    && resource.data.userId == request.auth.uid
+                    && resource.data.status == 'pending';
+    }
+  }
+}

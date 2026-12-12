@@ -1,0 +1,10 @@
+# The macos/ project is generated at build time by tool/prepare_macos.sh
+macos/
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+pubspec.lock
+.idea/
+.vscode/
