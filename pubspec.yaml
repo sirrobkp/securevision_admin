@@ -10,11 +10,10 @@ dependencies:
   flutter:
     sdk: flutter
   provider: ^6.1.2
-  # IMPORTANT: use the SAME versions of these three that your main app uses
-  # (copy the lines from its pubspec.yaml) so both apps behave identically.
-  firebase_core: ^4.11.0
-  firebase_auth: ^6.5.4
-  cloud_firestore: ^6.6.0
+  # Plain HTTPS client. The admin app talks to Firebase's public REST API instead of the
+  # Firebase SDK, so there are no native plugins, no CocoaPods and no macOS keychain
+  # (see lib/services/firebase_rest.dart for why).
+  http: ^1.2.0
 
 flutter:
   uses-material-design: true

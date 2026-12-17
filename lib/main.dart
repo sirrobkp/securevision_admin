@@ -1,39 +1,35 @@
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import 'firebase_options.dart';
 import 'providers/admin_auth_provider.dart';
 import 'providers/admin_provider.dart';
 import 'screens/admin_shell.dart';
 import 'screens/login_screen.dart';
+import 'services/firebase_rest.dart';
 import 'widgets/admin_widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Built without the Firebase values (see firebase_options.dart)? Say so plainly.
-  if (!DefaultFirebaseOptions.isConfigured) {
+  // Built without the Firebase values (see services/firebase_rest.dart)? Say so plainly.
+  if (!FirebaseConfig.isConfigured) {
     runApp(const _MessageApp(
       title: 'Firebase is not configured',
-      message: 'This build has no Firebase settings. Set the variables in the '
-          'Codemagic "firebase_admin" group (see README.md) and build again.',
+      message: 'This build has no Firebase settings. Set FIREBASE_API_KEY and '
+          'FIREBASE_PROJECT_ID in the Codemagic "firebase_admin" group (see README.md) '
+          'and build again.',
     ));
     return;
   }
 
-  try {
-    await Firebase.initializeApp(options: DefaultFirebaseOptions.macos);
-  } catch (e) {
-    runApp(_MessageApp(title: 'Could not start Firebase', message: '$e'));
-    return;
-  }
+  // One shared HTTPS client: sign-in and every Firestore call go through it.
+  final client = FirebaseRestClient();
 
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => AdminAuthProvider()),
-        ChangeNotifierProvider(create: (_) => AdminProvider()),
+        ChangeNotifierProvider(create: (_) => AdminAuthProvider(client)),
+        ChangeNotifierProvider(create: (_) => AdminProvider(client)),
       ],
       child: const AdminApp(),
     ),

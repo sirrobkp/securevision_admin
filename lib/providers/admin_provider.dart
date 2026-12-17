@@ -1,8 +1,7 @@
 import 'dart:async';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import '../models/subscription_model.dart';
+import '../services/firebase_rest.dart';
 
 /// One row of the Users screen.
 class AdminUserSummary {
@@ -31,11 +30,7 @@ class AdminUserSummary {
     final tierIndex = (data['subscriptionTier'] ?? 0) as num;
     DateTime? expiry;
     final rawExpiry = data['subscriptionExpiry'];
-    if (rawExpiry is String) {
-      expiry = DateTime.tryParse(rawExpiry);
-    } else if (rawExpiry is Timestamp) {
-      expiry = rawExpiry.toDate();
-    }
+    if (rawExpiry is String) expiry = DateTime.tryParse(rawExpiry);
     return AdminUserSummary(
       uid: uid,
       email: (data['email'] ?? data['userEmail'] ?? 'Unknown').toString(),
@@ -55,10 +50,12 @@ class AdminUserSummary {
 /// accounts listed in `admins/{uid}`, but that is a convenience — the Firestore
 /// security rules (firestore.rules.example) are what actually stop anyone else.
 class AdminProvider extends ChangeNotifier {
-  final FirebaseFirestore _firestore = FirebaseFirestore.instanceFor(
-    app: Firebase.app(),
-    databaseId: 'nixx',
-  );
+  AdminProvider(this._client);
+
+  final FirebaseRestClient _client;
+
+  /// How often new payment notices are fetched while the console is open.
+  static const Duration pollEvery = Duration(seconds: 8);
 
   List<AdminUserSummary> _users = [];
   List<PaymentRequestModel> _pending = [];
@@ -66,8 +63,10 @@ class AdminProvider extends ChangeNotifier {
   bool _usersLoaded = false;
   bool _historyLoaded = false;
   String? _error;
+  String? _lastPollError;
+  bool _polling = false;
   final Set<String> _busy = {};
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _pendingSub;
+  Timer? _pollTimer;
 
   List<AdminUserSummary> get users => _users;
   List<PaymentRequestModel> get pendingRequests => _pending;
@@ -88,45 +87,54 @@ class AdminProvider extends ChangeNotifier {
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
-  /// Starts the live pending-payments listener and loads users + history.
+  /// Starts polling for pending payments and loads users + history.
   void start() {
-    if (_pendingSub != null) return;
-    _pendingSub = _firestore
-        .collection('paymentRequests')
-        .where('status', isEqualTo: 'pending')
-        .snapshots()
-        .listen((snap) {
-      _pending = _parseRequests(snap.docs)
-        ..sort((a, b) => b.requestedAt.compareTo(a.requestedAt));
-      notifyListeners();
-    }, onError: (e) {
-      _error = 'Could not load payments: $e';
-      notifyListeners();
-    });
+    if (_pollTimer != null) return;
+    refreshPending();
+    _pollTimer = Timer.periodic(pollEvery, (_) => refreshPending());
     loadHistory();
     loadUsers();
   }
 
-  /// Stops listening and forgets everything (on sign-out).
+  /// Stops polling and forgets everything (on sign-out).
   void stop() {
-    _pendingSub?.cancel();
-    _pendingSub = null;
+    _pollTimer?.cancel();
+    _pollTimer = null;
     _users = [];
     _pending = [];
     _history = [];
     _usersLoaded = false;
     _historyLoaded = false;
     _busy.clear();
+    _lastPollError = null;
   }
 
   // ── Loading ──────────────────────────────────────────────────────────────
 
+  Future<void> refreshPending() async {
+    if (_polling) return;
+    _polling = true;
+    try {
+      final docs = await _client.queryEquals('paymentRequests', 'status', 'pending');
+      _pending = _parseRequests(docs)..sort((a, b) => b.requestedAt.compareTo(a.requestedAt));
+      _lastPollError = null;
+    } catch (e) {
+      // Report a given problem once, not every 8 seconds.
+      final msg = 'Could not load payments: $e';
+      if (msg != _lastPollError) {
+        _lastPollError = msg;
+        _error = msg;
+      }
+    } finally {
+      _polling = false;
+    }
+    notifyListeners();
+  }
+
   Future<void> loadUsers() async {
     try {
-      final snap = await _firestore.collection('users').get();
-      _users = snap.docs
-          .map((d) => AdminUserSummary.fromDoc(d.id, Map<String, dynamic>.from(d.data())))
-          .toList();
+      final docs = await _client.listDocuments('users');
+      _users = docs.map((d) => AdminUserSummary.fromDoc(d.id, d.data)).toList();
     } catch (e) {
       _error = 'Could not load users: $e';
     }
@@ -136,11 +144,8 @@ class AdminProvider extends ChangeNotifier {
 
   Future<void> loadHistory() async {
     try {
-      final snap = await _firestore
-          .collection('paymentRequests')
-          .where('status', whereIn: ['approved', 'rejected']).get();
-      _history = _parseRequests(snap.docs)
-        ..sort((a, b) => b.requestedAt.compareTo(a.requestedAt));
+      final docs = await _client.queryIn('paymentRequests', 'status', ['approved', 'rejected']);
+      _history = _parseRequests(docs)..sort((a, b) => b.requestedAt.compareTo(a.requestedAt));
       if (_history.length > 150) _history = _history.sublist(0, 150);
     } catch (e) {
       _error = 'Could not load payment history: $e';
@@ -149,15 +154,11 @@ class AdminProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  List<PaymentRequestModel> _parseRequests(List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
+  List<PaymentRequestModel> _parseRequests(List<RestDoc> docs) {
     final out = <PaymentRequestModel>[];
     for (final d in docs) {
       try {
-        final data = Map<String, dynamic>.from(d.data());
-        for (final key in const ['requestedAt', 'resolvedAt']) {
-          final v = data[key];
-          if (v is Timestamp) data[key] = v.toDate().toIso8601String();
-        }
+        final data = Map<String, dynamic>.from(d.data);
         data['id'] = data['id'] ?? d.id;
         out.add(PaymentRequestModel.fromJson(data));
       } catch (_) {
@@ -214,9 +215,8 @@ class AdminProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final userRef = _firestore.collection('users').doc(userId);
-      final userSnap = await userRef.get();
-      final userData = userSnap.data() ?? <String, dynamic>{};
+      final userDoc = await _client.getDocument('users/$userId');
+      final userData = userDoc?.data ?? <String, dynamic>{};
 
       var subscription = SubscriptionModel.fromTier(
         userId: userId,
@@ -247,36 +247,33 @@ class AdminProvider extends ChangeNotifier {
         }
       }
 
-      final batch = _firestore.batch();
       final subJson = subscription.toJson()..['activatedBy'] = adminLabel;
-      batch.set(_firestore.collection('subscriptions').doc(subscription.id), subJson);
-      batch.set(
-        userRef,
-        {
-          'currentSubscriptionId': subscription.id,
-          'subscriptionTier': tier.index,
-          'maxCameras': subscription.maxCameras,
-          'subscriptionExpiry': subscription.expiryDate.toIso8601String(),
-          'isSubscribed': true,
-          'updatedAt': FieldValue.serverTimestamp(),
-        },
-        SetOptions(merge: true),
-      );
-      if (requestId != null) {
-        batch.set(
-          _firestore.collection('paymentRequests').doc(requestId),
+      await _client.commit([
+        // the subscription record
+        RestWrite.set('subscriptions/${subscription.id}', subJson),
+        // the user's plan flags — this is what unlocks the app
+        RestWrite.merge(
+          'users/$userId',
           {
-            'status': 'approved',
-            'resolvedAt': FieldValue.serverTimestamp(),
-            'resolvedBy': adminLabel,
+            'currentSubscriptionId': subscription.id,
+            'subscriptionTier': tier.index,
+            'maxCameras': subscription.maxCameras,
+            'subscriptionExpiry': subscription.expiryDate.toIso8601String(),
+            'isSubscribed': true,
           },
-          SetOptions(merge: true),
-        );
-      }
-      await batch.commit();
+          serverTimestamps: const ['updatedAt'],
+        ),
+        // the payment request, marked approved in the SAME atomic commit
+        if (requestId != null)
+          RestWrite.merge(
+            'paymentRequests/$requestId',
+            {'status': 'approved', 'resolvedBy': adminLabel},
+            serverTimestamps: const ['resolvedAt'],
+          ),
+      ]);
 
       _busy.remove(busyKey);
-      await Future.wait([loadUsers(), loadHistory()]);
+      await Future.wait([refreshPending(), loadUsers(), loadHistory()]);
       return subscription.expiryDate;
     } catch (e) {
       _error = 'Could not activate the account: $e';
@@ -292,13 +289,15 @@ class AdminProvider extends ChangeNotifier {
     _busy.add(request.id);
     notifyListeners();
     try {
-      await _firestore.collection('paymentRequests').doc(request.id).set({
-        'status': 'rejected',
-        'resolvedAt': FieldValue.serverTimestamp(),
-        'resolvedBy': adminLabel,
-      }, SetOptions(merge: true));
+      await _client.commit([
+        RestWrite.merge(
+          'paymentRequests/${request.id}',
+          {'status': 'rejected', 'resolvedBy': adminLabel},
+          serverTimestamps: const ['resolvedAt'],
+        ),
+      ]);
       _busy.remove(request.id);
-      await loadHistory();
+      await Future.wait([refreshPending(), loadHistory()]);
       return true;
     } catch (e) {
       _error = 'Could not reject the request: $e';
@@ -315,12 +314,17 @@ class AdminProvider extends ChangeNotifier {
     _busy.add(userId);
     notifyListeners();
     try {
-      await _firestore.collection('users').doc(userId).set({
-        'isSubscribed': false,
-        'subscriptionTier': SubscriptionTier.free.index,
-        'maxCameras': 0,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      await _client.commit([
+        RestWrite.merge(
+          'users/$userId',
+          {
+            'isSubscribed': false,
+            'subscriptionTier': SubscriptionTier.free.index,
+            'maxCameras': 0,
+          },
+          serverTimestamps: const ['updatedAt'],
+        ),
+      ]);
       _busy.remove(userId);
       await loadUsers();
       return true;
@@ -334,7 +338,7 @@ class AdminProvider extends ChangeNotifier {
 
   @override
   void dispose() {
-    _pendingSub?.cancel();
+    _pollTimer?.cancel();
     super.dispose();
   }
 }

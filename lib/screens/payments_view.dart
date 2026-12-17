@@ -120,13 +120,12 @@ class _PaymentsViewState extends State<PaymentsView> {
                 onTap: () => setState(() => _showHistory = true),
               ),
               const Spacer(),
-              if (_showHistory)
-                AdminButton(
-                  label: 'Refresh',
-                  icon: Icons.refresh,
-                  compact: true,
-                  onPressed: () => admin.loadHistory(),
-                ),
+              AdminButton(
+                label: 'Refresh',
+                icon: Icons.refresh,
+                compact: true,
+                onPressed: () => _showHistory ? admin.loadHistory() : admin.refreshPending(),
+              ),
             ],
           ),
           const SizedBox(height: 14),
