@@ -268,27 +268,11 @@ class FirebaseRestClient {
     return _toDoc(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
-  /// Every document in a collection (follows pagination).
-  Future<List<RestDoc>> listDocuments(String collection, {int pageSize = 300, int maxPages = 40}) async {
-    final out = <RestDoc>[];
-    String? pageToken;
-    for (var page = 0; page < maxPages; page++) {
-      final token = await _token();
-      final uri = Uri.parse('$_base/$collection').replace(queryParameters: {
-        'pageSize': '$pageSize',
-        if (pageToken != null) 'pageToken': pageToken,
-      });
-      final res = await _send(() => _http.get(uri, headers: _headers(token: token)));
-      _check(res);
-      final j = jsonDecode(res.body) as Map<String, dynamic>;
-      for (final d in (j['documents'] as List?) ?? const []) {
-        out.add(_toDoc(Map<String, dynamic>.from(d as Map)));
-      }
-      pageToken = j['nextPageToken'] as String?;
-      if (pageToken == null || pageToken.isEmpty) break;
-    }
-    return out;
-  }
+  /// Every document in a collection.
+  ///
+  /// Uses a query, not the REST "list documents" call: Firestore refused that
+  /// call on `users` for this project even for an admin, while queries work.
+  Future<List<RestDoc>> listDocuments(String collection) => _runQuery(collection);
 
   Future<List<RestDoc>> queryEquals(String collection, String field, String value, {int limit = 500}) {
     return _runQuery(collection, limit, {
@@ -314,7 +298,7 @@ class FirebaseRestClient {
     });
   }
 
-  Future<List<RestDoc>> _runQuery(String collection, int limit, Map<String, dynamic> where) async {
+  Future<List<RestDoc>> _runQuery(String collection, [int? limit, Map<String, dynamic>? where]) async {
     final token = await _token();
     final res = await _send(() => _http.post(
           Uri.parse('$_base:runQuery'),
@@ -324,8 +308,8 @@ class FirebaseRestClient {
               'from': [
                 {'collectionId': collection},
               ],
-              'where': where,
-              'limit': limit,
+              if (where != null) 'where': where,
+              if (limit != null) 'limit': limit,
             },
           }),
         ));
