@@ -395,8 +395,8 @@ class FirebaseRestClient {
     }
     if (res.statusCode == 403) {
       throw RestException(
-        'Permission denied. Check that the Firestore rules are deployed and that this '
-        'account has an admins/{uid} document (see README.md).',
+        'Permission denied: $message '
+        '(database: ${FirebaseConfig.databaseId}, project: ${FirebaseConfig.projectId})',
         status: 403,
         code: code,
       );
